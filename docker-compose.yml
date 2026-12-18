@@ -1,0 +1,37 @@
+services:
+  klaxon:
+    build: .
+    container_name: klaxon
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./config.toml:/etc/klaxon/config.toml:ro
+      - klaxon-data:/data
+    environment:
+      - RUST_LOG=info
+      # - KLAXON_TELEGRAM_TOKEN=${KLAXON_TELEGRAM_TOKEN:-}
+    mem_limit: 128m
+    read_only: true
+    tmpfs:
+      - /tmp
+
+  # Optional self-hosted ntfy server ($0 recurring cost)
+  # Start with: docker compose --profile self-hosted-ntfy up -d
+  ntfy:
+    image: binwiederhier/ntfy:latest
+    container_name: klaxon-ntfy
+    profiles: ["self-hosted-ntfy"]
+    command: serve
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8090:80"
+    volumes:
+      - ntfy-cache:/var/cache/ntfy
+      - ntfy-etc:/etc/ntfy
+    mem_limit: 128m
+
+volumes:
+  klaxon-data:
+  ntfy-cache:
+  ntfy-etc:

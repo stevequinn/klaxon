@@ -1,0 +1,25 @@
+# Rust build artifacts (keep Cargo.lock tracked for binary reproducibility)
+/target/
+**/*.rs.bk
+*.pdb
+
+# Local runtime config & secrets (keep config.example.toml tracked)
+config.toml
+.env
+.env.*
+
+# SQLite database & local data files
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

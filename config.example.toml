@@ -1,0 +1,98 @@
+[general]
+db_path = "./data/klaxon.db"
+timezone = "Australia/Melbourne"
+quiet_hours_start = "23:00"
+quiet_hours_end = "07:00"
+user_agent = "Klaxon/0.1 (https://github.com/yourname/klaxon; you@example.com)"
+
+[server]
+enabled = true
+bind = "127.0.0.1:8080"
+
+[notifiers.ntfy]
+enabled = true
+base_url = "https://ntfy.sh"
+topic = "klaxon-replace-with-random-secret-topic"
+# token = "tk_optional_for_self_hosted"
+
+[notifiers.telegram]
+enabled = false
+bot_token_env = "KLAXON_TELEGRAM_TOKEN"
+chat_id = ""
+
+[ingesters.jetstream]
+enabled = true
+endpoint = "wss://jetstream.us-east.bsky.network/xrpc/network.bsky.jetstream.subscribeEvents"
+mode = "curated_dids" # or "full_stream"
+dids = [
+  # Add journalist / official account DIDs (did:plc:...)
+]
+
+[ingesters.wikimedia]
+enabled = true
+endpoint = "https://stream.wikimedia.org/v2/stream/recentchange"
+wikis = ["enwiki"]
+window_secs = 300
+corroborated_unique_editors = 6
+standalone_unique_editors = 14
+ignored_title_patterns = ["^Deaths in \\d{4}$", "^Portal:", "^List of "]
+
+[ingesters.usgs]
+enabled = true
+interval_secs = 60
+min_magnitude = 6.5
+min_significance = 600
+
+[world_events]
+corroboration_window_secs = 900
+min_distinct_domains = 3
+cluster_cooldown_secs = 3600
+
+[narrative_sync]
+enabled = true
+window_secs = 1800
+min_distinct_domains = 3
+tight_burst_secs = 300
+cluster_cooldown_secs = 3600
+tier = "High"
+bypass_quiet_hours = false
+alert_on_wire_syndication = false
+
+[llm]
+enabled = false
+endpoint = "http://127.0.0.1:11434/v1/chat/completions"
+model = "qwen2.5:3b"
+timeout_secs = 8
+min_severity_to_alert = 7
+
+[[feeds]]
+name = "BBC World"
+url = "https://feeds.bbci.co.uk/news/world/rss.xml"
+interval_secs = 60
+role = "world_wire"
+owner_group = "bbc_public"
+country = "UK"
+
+[[feeds]]
+name = "Al Jazeera"
+url = "https://www.aljazeera.com/xml/rss/all.xml"
+interval_secs = 60
+role = "world_wire"
+owner_group = "qatar_state_media"
+country = "QA"
+
+[[feeds]]
+name = "ABC News Top Stories"
+url = "https://www.abc.net.au/news/feed/2942460/rss.xml"
+interval_secs = 60
+role = "world_wire"
+owner_group = "abc_public"
+country = "AU"
+
+[[topics]]
+id = "rust-security"
+any_keywords = ["rustsec", "cargo vulnerability", "critical cve rust"]
+exclude_keywords = ["hiring", "job"]
+tier = "Normal"
+cooldown_secs = 600
+bypass_quiet_hours = false
