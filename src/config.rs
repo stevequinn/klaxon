@@ -336,6 +336,8 @@ pub struct NarrativeSyncConfig {
     pub window_secs: u64,
     #[serde(default = "default_min_distinct_domains")]
     pub min_distinct_domains: usize,
+    #[serde(default = "default_min_distinct_domains")]
+    pub min_distinct_owner_groups: usize,
     #[serde(default = "default_tight_burst_secs")]
     pub tight_burst_secs: u64,
     #[serde(default = "default_cluster_cooldown_secs")]
@@ -347,6 +349,12 @@ pub struct NarrativeSyncConfig {
     /// When false (default), suppress routine AP/Reuters/AFP wire syndication duplicates.
     #[serde(default)]
     pub alert_on_wire_syndication: bool,
+    /// When false (default), suppress single-parent CMS cross-posting (e.g. sibling mastheads).
+    #[serde(default)]
+    pub alert_on_network_push: bool,
+    /// Minimum average pairwise content-token Jaccard overlap required across cluster stories.
+    #[serde(default = "default_min_story_coherence")]
+    pub min_story_coherence: f64,
 }
 
 impl Default for NarrativeSyncConfig {
@@ -355,11 +363,14 @@ impl Default for NarrativeSyncConfig {
             enabled: true,
             window_secs: default_sync_window_secs(),
             min_distinct_domains: default_min_distinct_domains(),
+            min_distinct_owner_groups: default_min_distinct_domains(),
             tight_burst_secs: default_tight_burst_secs(),
             cluster_cooldown_secs: default_cluster_cooldown_secs(),
             tier: default_high_tier(),
             bypass_quiet_hours: false,
             alert_on_wire_syndication: false,
+            alert_on_network_push: false,
+            min_story_coherence: default_min_story_coherence(),
         }
     }
 }
@@ -647,6 +658,9 @@ impl Config {
             if self.narrative_sync.min_distinct_domains < 2 {
                 bail!("narrative_sync.min_distinct_domains must be >= 2");
             }
+            if self.narrative_sync.min_distinct_owner_groups == 0 {
+                bail!("narrative_sync.min_distinct_owner_groups must be >= 1");
+            }
             if self.narrative_sync.tight_burst_secs == 0 {
                 bail!("narrative_sync.tight_burst_secs must be > 0");
             }
@@ -876,11 +890,15 @@ fn default_cluster_cooldown_secs() -> u64 {
 }
 
 fn default_sync_window_secs() -> u64 {
-    1800
+    900
 }
 
 fn default_tight_burst_secs() -> u64 {
     300
+}
+
+fn default_min_story_coherence() -> f64 {
+    0.15
 }
 
 fn default_llm_endpoint() -> String {
@@ -911,7 +929,8 @@ mod tests {
     fn example_config_parses_and_validates() {
         let raw = include_str!("../config.example.toml");
         let cfg = Config::parse_toml(raw).expect("example config should be valid");
-        assert_eq!(cfg.feeds.len(), 3);
+        assert_eq!(cfg.feeds.len(), 67);
+        assert_eq!(cfg.ingesters.jetstream.dids.len(), 16);
         assert_eq!(cfg.topics.len(), 1);
         assert_eq!(cfg.general.timezone, "Australia/Melbourne");
     }

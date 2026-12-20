@@ -57,11 +57,14 @@ pub struct WorldEventEngine {
     sync_enabled: bool,
     sync_window_secs: i64,
     sync_min_distinct_domains: usize,
+    sync_min_distinct_owner_groups: usize,
     sync_tight_burst_secs: i64,
     sync_cooldown_secs: i64,
     sync_tier: AlertTier,
     sync_bypass_quiet_hours: bool,
     sync_alert_on_wire: bool,
+    sync_alert_on_network_push: bool,
+    sync_min_story_coherence: f64,
 
     /// Known world-wire domains (configured + observed) for reporting silent outlets.
     known_wire_domains: HashSet<String>,
@@ -113,11 +116,14 @@ impl WorldEventEngine {
             sync_enabled: sync_cfg.enabled,
             sync_window_secs: sync_cfg.window_secs as i64,
             sync_min_distinct_domains: sync_cfg.min_distinct_domains,
+            sync_min_distinct_owner_groups: sync_cfg.min_distinct_owner_groups,
             sync_tight_burst_secs: sync_cfg.tight_burst_secs as i64,
             sync_cooldown_secs: sync_cfg.cluster_cooldown_secs as i64,
             sync_tier: sync_cfg.tier,
             sync_bypass_quiet_hours: sync_cfg.bypass_quiet_hours,
             sync_alert_on_wire: sync_cfg.alert_on_wire_syndication,
+            sync_alert_on_network_push: sync_cfg.alert_on_network_push,
+            sync_min_story_coherence: sync_cfg.min_story_coherence,
             known_wire_domains,
             entity_mentions: HashMap::new(),
             entity_cooldowns: HashMap::new(),
@@ -338,33 +344,64 @@ impl WorldEventEngine {
             return None;
         }
 
-        // Select the strongest converging phrase (most distinct domains, preferring longer phrases)
+        // Select the strongest converging phrase that satisfies domain, owner-group,
+        // and story-coherence thresholds.
         let mut best: Option<(String, Vec<SyncMention>, usize)> = None;
         for phrase in &phrases {
             if let Some(list) = self.phrase_mentions.get(phrase) {
                 let mut seen_domains: HashSet<&str> = HashSet::new();
-                let mut unique_mentions: Vec<SyncMention> = Vec::new();
+                let mut unique_domain_mentions: Vec<SyncMention> = Vec::new();
                 for m in list {
                     if seen_domains.insert(m.domain.as_str()) {
-                        unique_mentions.push(m.clone());
+                        unique_domain_mentions.push(m.clone());
                     }
                 }
-                let count = unique_mentions.len();
-                if count >= self.sync_min_distinct_domains {
-                    let replace = match &best {
-                        None => true,
-                        Some((prev_p, _, prev_c)) => {
-                            count > *prev_c || (count == *prev_c && phrase.len() > prev_p.len())
-                        }
-                    };
-                    if replace {
-                        best = Some((phrase.clone(), unique_mentions, count));
+                if unique_domain_mentions.len() < self.sync_min_distinct_domains {
+                    continue;
+                }
+
+                // Count distinct ownership groups and pick one representative per owner
+                // when evaluating cross-owner clusters (prevents a single shared CMS from
+                // inflating outlet count).
+                let mut seen_owners: HashSet<&str> = HashSet::new();
+                let mut unique_owner_mentions: Vec<SyncMention> = Vec::new();
+                for m in &unique_domain_mentions {
+                    if seen_owners.insert(m.owner_group.as_str()) {
+                        unique_owner_mentions.push(m.clone());
                     }
+                }
+                let distinct_owners = unique_owner_mentions.len();
+
+                let (selected_mentions, score_count) =
+                    if distinct_owners == 1 && self.sync_alert_on_network_push {
+                        (unique_domain_mentions, seen_domains.len())
+                    } else if distinct_owners >= self.sync_min_distinct_owner_groups {
+                        (unique_owner_mentions, distinct_owners)
+                    } else {
+                        continue;
+                    };
+
+                // Enforce story coherence so unrelated articles colliding on a generic phrase
+                // do not cluster together.
+                let coherence = story_coherence_score(&selected_mentions);
+                if coherence < self.sync_min_story_coherence {
+                    continue;
+                }
+
+                let replace = match &best {
+                    None => true,
+                    Some((prev_p, _, prev_c)) => {
+                        score_count > *prev_c
+                            || (score_count == *prev_c && phrase.len() > prev_p.len())
+                    }
+                };
+                if replace {
+                    best = Some((phrase.clone(), selected_mentions, score_count));
                 }
             }
         }
 
-        let (trigger_phrase, cluster_mentions, domain_count) = best?;
+        let (trigger_phrase, cluster_mentions, outlet_count) = best?;
 
         // Put all phrases from this event on cooldown so overlapping n-grams never double-fire
         for phrase in &phrases {
@@ -379,6 +416,10 @@ impl WorldEventEngine {
         }
 
         if ctx.classification == SyncClassification::WireSyndication && !self.sync_alert_on_wire {
+            return None;
+        }
+        if ctx.classification == SyncClassification::NetworkPush && !self.sync_alert_on_network_push
+        {
             return None;
         }
 
@@ -403,7 +444,7 @@ impl WorldEventEngine {
             rule_id: format!("sync:{}:{slug}", classification_slug(ctx.classification)),
             tier: self.sync_tier,
             title: format!(
-                "{} ({domain_count} outlets): \"{}\"",
+                "{} ({outlet_count} outlets): \"{}\"",
                 ctx.classification, ctx.trigger_phrase
             ),
             summary,
@@ -931,6 +972,17 @@ fn contains_wire_attribution(title: &str, excerpt: &str) -> bool {
     WIRE_MARKERS.iter().any(|m| combined.contains(m))
 }
 
+fn story_coherence_score(mentions: &[SyncMention]) -> f64 {
+    let token_sets: Vec<Vec<String>> = mentions
+        .iter()
+        .map(|m| {
+            let combined = format!("{} {}", m.title, m.excerpt);
+            meaningful_title_tokens(&combined)
+        })
+        .collect();
+    average_pairwise_jaccard(&token_sets)
+}
+
 fn average_pairwise_jaccard(token_sets: &[Vec<String>]) -> f64 {
     if token_sets.len() < 2 {
         return 0.0;
@@ -1035,6 +1087,19 @@ pub fn extract_framing_ngrams(title: &str, body: &str) -> Vec<String> {
         "click here to",
         "spokesperson said",
         "prime minister",
+        "vice president",
+        "president donald trump",
+        "donald trump",
+        "charged with murder",
+        "secretary of state",
+        "attorney general",
+        "supreme court",
+        "justice department",
+        "house of representatives",
+        "security council",
+        "foreign minister",
+        "defence minister",
+        "defense minister",
         "united states",
         "united nations",
         "european union",
@@ -1355,13 +1420,7 @@ mod tests {
     }
 
     #[test]
-    fn narrative_sync_detects_network_push_within_same_owner_group() {
-        let mut engine = WorldEventEngine::new(
-            &WorldEventsConfig::default(),
-            &WikimediaConfig::default(),
-            &NarrativeSyncConfig::default(),
-            vec!["bbc.co.uk".into(), "theguardian.com".into()],
-        );
+    fn narrative_sync_suppresses_single_owner_by_default_and_detects_when_enabled() {
         let t0 = Utc.with_ymd_and_hms(2026, 12, 18, 9, 15, 0).unwrap();
 
         let e1 = make_sync_event(
@@ -1392,15 +1451,52 @@ mod tests {
             t0 + chrono::Duration::seconds(90),
         );
 
-        assert!(engine.process_narrative_sync(&e1, t0.timestamp()).is_none());
+        // Default config suppresses single-owner CMS cross-posting (alert_on_network_push = false)
+        let mut default_engine = WorldEventEngine::new(
+            &WorldEventsConfig::default(),
+            &WikimediaConfig::default(),
+            &NarrativeSyncConfig::default(),
+            vec!["bbc.co.uk".into(), "theguardian.com".into()],
+        );
         assert!(
-            engine
+            default_engine
+                .process_narrative_sync(&e1, t0.timestamp())
+                .is_none()
+        );
+        assert!(
+            default_engine
                 .process_narrative_sync(&e2, t0.timestamp() + 45)
                 .is_none()
         );
-        let alert = engine
+        assert!(
+            default_engine
+                .process_narrative_sync(&e3, t0.timestamp() + 90)
+                .is_none()
+        );
+
+        // When explicitly opted in, NetworkPush fires cleanly
+        let mut opt_in_engine = WorldEventEngine::new(
+            &WorldEventsConfig::default(),
+            &WikimediaConfig::default(),
+            &NarrativeSyncConfig {
+                alert_on_network_push: true,
+                ..NarrativeSyncConfig::default()
+            },
+            vec!["bbc.co.uk".into(), "theguardian.com".into()],
+        );
+        assert!(
+            opt_in_engine
+                .process_narrative_sync(&e1, t0.timestamp())
+                .is_none()
+        );
+        assert!(
+            opt_in_engine
+                .process_narrative_sync(&e2, t0.timestamp() + 45)
+                .is_none()
+        );
+        let alert = opt_in_engine
             .process_narrative_sync(&e3, t0.timestamp() + 90)
-            .expect("3 sibling outlets using identical framing should trigger NetworkPush");
+            .expect("opt-in alert_on_network_push should trigger NetworkPush");
 
         let ctx = alert.sync_context.expect("sync_context must be attached");
         assert_eq!(ctx.classification, SyncClassification::NetworkPush);
@@ -1408,6 +1504,101 @@ mod tests {
         assert!(ctx.silent_wire_domains.contains(&"bbc.co.uk".to_string()));
         assert!(alert.summary.contains("**What it may mean:**"));
         assert!(alert.summary.contains("**Outlets (3):**"));
+    }
+
+    #[test]
+    fn narrative_sync_requires_three_distinct_owners_and_story_coherence() {
+        let mut engine = WorldEventEngine::new(
+            &WorldEventsConfig::default(),
+            &WikimediaConfig::default(),
+            &NarrativeSyncConfig::default(),
+            vec![],
+        );
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 18, 10, 0, 0).unwrap();
+
+        // 3 domains, but only 2 owner groups (two Nine siblings + Fox) -> must NOT trigger
+        let a1 = make_sync_event(
+            "foxnews.com",
+            "Fox News",
+            "fox_corp",
+            "US",
+            "Sweeping carbon tariff overhaul sparks heated summit clash",
+            "Trade delegates argue over border levies.",
+            t0,
+        );
+        let a2 = make_sync_event(
+            "theage.com.au",
+            "The Age",
+            "nine_entertainment",
+            "AU",
+            "Sweeping carbon tariff overhaul sparks heated summit clash",
+            "Trade delegates argue over border levies.",
+            t0 + chrono::Duration::seconds(30),
+        );
+        let a3 = make_sync_event(
+            "watoday.com.au",
+            "WA Today",
+            "nine_entertainment",
+            "AU",
+            "Sweeping carbon tariff overhaul sparks heated summit clash",
+            "Trade delegates argue over border levies.",
+            t0 + chrono::Duration::seconds(30),
+        );
+        assert!(engine.process_narrative_sync(&a1, t0.timestamp()).is_none());
+        assert!(
+            engine
+                .process_narrative_sync(&a2, t0.timestamp() + 30)
+                .is_none()
+        );
+        assert!(
+            engine
+                .process_narrative_sync(&a3, t0.timestamp() + 30)
+                .is_none()
+        );
+
+        // 3 unrelated stories colliding on one phrase with low story overlap -> must NOT trigger
+        let u1 = make_sync_event(
+            "bbc.co.uk",
+            "BBC",
+            "bbc_public",
+            "UK",
+            "Hospital workers face critical funding gap in London",
+            "Nurses union calls for emergency winter staffing.",
+            t0 + chrono::Duration::seconds(60),
+        );
+        let u2 = make_sync_event(
+            "cbc.ca",
+            "CBC",
+            "cbc_public",
+            "CA",
+            "Arctic wildlife sanctuaries face critical funding gap this spring",
+            "Biologists warn caribou migration monitors may shut.",
+            t0 + chrono::Duration::seconds(70),
+        );
+        let u3 = make_sync_event(
+            "rnz.co.nz",
+            "RNZ",
+            "rnz_public",
+            "NZ",
+            "Rural ferry operators face critical funding gap across Cook Strait",
+            "Freight companies prepare alternative shipping timetables.",
+            t0 + chrono::Duration::seconds(80),
+        );
+        assert!(
+            engine
+                .process_narrative_sync(&u1, t0.timestamp() + 60)
+                .is_none()
+        );
+        assert!(
+            engine
+                .process_narrative_sync(&u2, t0.timestamp() + 70)
+                .is_none()
+        );
+        assert!(
+            engine
+                .process_narrative_sync(&u3, t0.timestamp() + 80)
+                .is_none()
+        );
     }
 
     #[test]

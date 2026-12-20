@@ -25,7 +25,22 @@ enabled = true
 endpoint = "wss://jetstream.us-east.bsky.network/xrpc/network.bsky.jetstream.subscribeEvents"
 mode = "curated_dids" # or "full_stream"
 dids = [
-  # Add journalist / official account DIDs (did:plc:...)
+  "did:plc:a67zdrt4nl2tv2qojpngogbq", # @apnews.com (Associated Press)
+  "did:plc:jbvnehrrdqoulco4rf5gxg5r", # @reuters.com (Reuters)
+  "did:plc:vovinwhtulbsx4mwfw26r5ni", # @theguardian.com (The Guardian)
+  "did:plc:eclio37ymobqex2ncko63h4r", # @nytimes.com (New York Times)
+  "did:plc:5hz3bnmwhjqjhcthik4wt6li", # @bnonews.com (BNO News)
+  "did:plc:kbdifeeymt5ppkl4gtq3i7be", # @bleepingcomputer.com (BleepingComputer)
+  "did:plc:k5nskatzhyxersjilvtnz4lh", # @washingtonpost.com (Washington Post)
+  "did:plc:dzezcmpb3fhcpns4n4xm4ur5", # @cnn.com (CNN)
+  "did:plc:uewxgchsjy4kmtu7dcxa77us", # @bloomberg.com (Bloomberg News)
+  "did:plc:ln72v57ivz2g46uqf4xxqiuh", # @npr.org (NPR)
+  "did:plc:i3fhjvvkbmirhyu4aeihhrnv", # @wsj.com (Wall Street Journal)
+  "did:plc:mhzk3blh4pfxo3fqh2meowbb", # @economist.com (The Economist)
+  "did:plc:inz4fkbbp7ms3ixufw6xuvdi", # @wired.com (WIRED)
+  "did:plc:7exlcsle4mjfhu3wnhcgizz6", # @theverge.com (The Verge)
+  "did:plc:k4jt6heuiamymgi46yeuxtpt", # @propublica.org (ProPublica)
+  "did:plc:f6avy7jkujdhusski5n64joj", # @axios.com (Axios)
 ]
 
 [ingesters.wikimedia]
@@ -44,26 +59,124 @@ min_magnitude = 6.5
 min_significance = 600
 
 [world_events]
+enabled = true
 corroboration_window_secs = 900
 min_distinct_domains = 3
 cluster_cooldown_secs = 3600
 
 [narrative_sync]
 enabled = true
-window_secs = 1800
+window_secs = 3600
 min_distinct_domains = 3
+min_distinct_owner_groups = 3
 tight_burst_secs = 300
 cluster_cooldown_secs = 3600
 tier = "High"
 bypass_quiet_hours = false
 alert_on_wire_syndication = false
+alert_on_network_push = false
+min_story_coherence = 0.15
 
 [llm]
 enabled = false
+# Local Ollama example:
 endpoint = "http://127.0.0.1:11434/v1/chat/completions"
 model = "qwen2.5:3b"
-timeout_secs = 8
-min_severity_to_alert = 7
+# Free Groq example (no credit card required, set GROQ_API_KEY env var):
+# endpoint = "https://api.groq.com/openai/v1/chat/completions"
+# model = "openai/gpt-oss-20b"
+# api_key_env = "GROQ_API_KEY"
+timeout_secs = 10
+min_severity_to_alert = 6
+use_json_response_format = true
+
+# ==============================================================================
+# News Feeds (tagged with owner_group & country for narrative-sync analysis)
+# ==============================================================================
+
+# --- Australia & New Zealand ---
+
+[[feeds]]
+name = "ABC News Australia (Just In)"
+url = "https://www.abc.net.au/news/feed/51120/rss.xml"
+interval_secs = 60
+role = "world_wire"
+owner_group = "abc_public"
+country = "AU"
+
+[[feeds]]
+name = "SBS News"
+url = "https://www.sbs.com.au/news/feed"
+interval_secs = 90
+role = "world_wire"
+owner_group = "sbs_public"
+country = "AU"
+
+[[feeds]]
+name = "Sydney Morning Herald"
+url = "https://www.smh.com.au/rss/feed.xml"
+interval_secs = 90
+role = "world_wire"
+owner_group = "nine_entertainment"
+country = "AU"
+
+[[feeds]]
+name = "The Age"
+url = "https://www.theage.com.au/rss/feed.xml"
+interval_secs = 90
+role = "world_wire"
+owner_group = "nine_entertainment"
+country = "AU"
+
+[[feeds]]
+name = "Brisbane Times"
+url = "https://www.brisbanetimes.com.au/rss/feed.xml"
+interval_secs = 90
+role = "world_wire"
+owner_group = "nine_entertainment"
+country = "AU"
+
+[[feeds]]
+name = "WA Today"
+url = "https://www.watoday.com.au/rss/feed.xml"
+interval_secs = 90
+role = "world_wire"
+owner_group = "nine_entertainment"
+country = "AU"
+
+[[feeds]]
+name = "The Conversation AU"
+url = "https://theconversation.com/au/articles.atom"
+interval_secs = 180
+role = "world_wire"
+owner_group = "the_conversation"
+country = "AU"
+
+[[feeds]]
+name = "The Guardian Australia"
+url = "https://www.theguardian.com/australia-news/rss"
+interval_secs = 90
+role = "world_wire"
+owner_group = "scott_trust"
+country = "AU"
+
+[[feeds]]
+name = "Radio New Zealand World"
+url = "https://www.rnz.co.nz/rss/world.xml"
+interval_secs = 90
+role = "world_wire"
+owner_group = "rnz_public"
+country = "NZ"
+
+[[feeds]]
+name = "Stuff NZ"
+url = "https://www.stuff.co.nz/rss/"
+interval_secs = 120
+role = "world_wire"
+owner_group = "stuff_nz"
+country = "NZ"
+
+# --- United Kingdom & Ireland ---
 
 [[feeds]]
 name = "BBC World"
@@ -74,6 +187,324 @@ owner_group = "bbc_public"
 country = "UK"
 
 [[feeds]]
+name = "The Guardian World"
+url = "https://www.theguardian.com/world/rss"
+interval_secs = 60
+role = "world_wire"
+owner_group = "scott_trust"
+country = "UK"
+
+[[feeds]]
+name = "Sky News UK"
+url = "https://feeds.skynews.com/feeds/rss/world.xml"
+interval_secs = 90
+role = "world_wire"
+owner_group = "comcast_nbcuniversal"
+country = "UK"
+
+[[feeds]]
+name = "The Independent World"
+url = "https://www.independent.co.uk/news/world/rss"
+interval_secs = 90
+role = "world_wire"
+owner_group = "independent_uk"
+country = "UK"
+
+[[feeds]]
+name = "Daily Mail News"
+url = "https://www.dailymail.co.uk/news/index.rss"
+interval_secs = 90
+role = "world_wire"
+owner_group = "dmgt"
+country = "UK"
+
+[[feeds]]
+name = "The Mirror News"
+url = "https://www.mirror.co.uk/news/rss.xml"
+interval_secs = 90
+role = "world_wire"
+owner_group = "reach_plc"
+country = "UK"
+
+[[feeds]]
+name = "The Irish Times"
+url = "https://www.irishtimes.com/cmlink/news-1.1319192"
+interval_secs = 120
+role = "world_wire"
+owner_group = "irish_times_trust"
+country = "IE"
+
+[[feeds]]
+name = "RTE News Ireland"
+url = "https://www.rte.ie/feeds/rss/?index=/news"
+interval_secs = 120
+role = "world_wire"
+owner_group = "rte_public"
+country = "IE"
+
+[[feeds]]
+name = "Financial Times"
+url = "https://www.ft.com/news-feed?format=rss"
+interval_secs = 120
+role = "world_wire"
+owner_group = "nikkei_ft"
+country = "UK"
+
+# --- United States ---
+
+[[feeds]]
+name = "New York Times Home"
+url = "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml"
+interval_secs = 60
+role = "world_wire"
+owner_group = "nyt_company"
+country = "US"
+
+[[feeds]]
+name = "NPR Top News"
+url = "https://feeds.npr.org/1001/rss.xml"
+interval_secs = 90
+role = "world_wire"
+owner_group = "npr_public"
+country = "US"
+
+[[feeds]]
+name = "CBS News"
+url = "https://www.cbsnews.com/latest/rss/main"
+interval_secs = 90
+role = "world_wire"
+owner_group = "paramount_cbs"
+country = "US"
+
+[[feeds]]
+name = "NBC News"
+url = "https://feeds.nbcnews.com/nbcnews/public/news"
+interval_secs = 90
+role = "world_wire"
+owner_group = "comcast_nbcuniversal"
+country = "US"
+
+[[feeds]]
+name = "CNBC Top News"
+url = "https://www.cnbc.com/id/100003114/device/rss/rss.html"
+interval_secs = 90
+role = "world_wire"
+owner_group = "comcast_nbcuniversal"
+country = "US"
+
+[[feeds]]
+name = "ABC News US"
+url = "https://feeds.abcnews.com/abcnews/topstories"
+interval_secs = 90
+role = "world_wire"
+owner_group = "disney_abc"
+country = "US"
+
+[[feeds]]
+name = "Fox News Latest"
+url = "https://moxie.foxnews.com/google-publisher/latest.xml"
+interval_secs = 90
+role = "world_wire"
+owner_group = "fox_corp"
+country = "US"
+
+[[feeds]]
+name = "Politico US"
+url = "https://rss.politico.com/politics-news.xml"
+interval_secs = 90
+role = "world_wire"
+owner_group = "axel_springer"
+country = "US"
+
+[[feeds]]
+name = "Axios"
+url = "https://www.axios.com/feeds/feed.rss"
+interval_secs = 90
+role = "world_wire"
+owner_group = "cox_enterprises"
+country = "US"
+
+[[feeds]]
+name = "Vox"
+url = "https://www.vox.com/rss/index.xml"
+interval_secs = 120
+role = "world_wire"
+owner_group = "vox_media"
+country = "US"
+
+[[feeds]]
+name = "Los Angeles Times"
+url = "https://www.latimes.com/nation/rss2.0.xml"
+interval_secs = 120
+role = "world_wire"
+owner_group = "nant_capital"
+country = "US"
+
+[[feeds]]
+name = "TIME"
+url = "https://time.com/feed/"
+interval_secs = 120
+role = "world_wire"
+owner_group = "time_usa"
+country = "US"
+
+[[feeds]]
+name = "The Atlantic"
+url = "https://www.theatlantic.com/feed/all/"
+interval_secs = 180
+role = "world_wire"
+owner_group = "emerson_collective"
+country = "US"
+
+# --- Financial, Conservative/Libertarian & Independent Investigative (US) ---
+
+[[feeds]]
+name = "MarketWatch"
+url = "https://feeds.marketwatch.com/marketwatch/topstories/"
+interval_secs = 90
+role = "world_wire"
+owner_group = "news_corp_dowjones"
+country = "US"
+
+[[feeds]]
+name = "Fortune"
+url = "https://fortune.com/feed/"
+interval_secs = 120
+role = "world_wire"
+owner_group = "fortune_media"
+country = "US"
+
+[[feeds]]
+name = "Business Insider"
+url = "https://www.businessinsider.com/rss"
+interval_secs = 120
+role = "world_wire"
+owner_group = "axel_springer"
+country = "US"
+
+[[feeds]]
+name = "New York Post"
+url = "https://nypost.com/feed/"
+interval_secs = 90
+role = "world_wire"
+owner_group = "news_corp"
+country = "US"
+
+[[feeds]]
+name = "National Review"
+url = "https://www.nationalreview.com/feed/"
+interval_secs = 120
+role = "world_wire"
+owner_group = "national_review"
+country = "US"
+
+[[feeds]]
+name = "Washington Examiner"
+url = "https://www.washingtonexaminer.com/feed-newsbreak/"
+interval_secs = 120
+role = "world_wire"
+owner_group = "mediadc"
+country = "US"
+
+[[feeds]]
+name = "Reason"
+url = "https://feeds.feedburner.com/reason/AllArticles"
+interval_secs = 180
+role = "world_wire"
+owner_group = "reason_foundation"
+country = "US"
+
+[[feeds]]
+name = "ProPublica"
+url = "https://feeds.propublica.org/propublica/main"
+interval_secs = 180
+role = "world_wire"
+owner_group = "propublica"
+country = "US"
+
+[[feeds]]
+name = "The Intercept"
+url = "https://theintercept.com/feed/?rss"
+interval_secs = 180
+role = "world_wire"
+owner_group = "first_look_intercept"
+country = "US"
+
+[[feeds]]
+name = "Democracy Now"
+url = "https://www.democracynow.org/democracynow.rss"
+interval_secs = 180
+role = "world_wire"
+owner_group = "democracy_now"
+country = "US"
+
+[[feeds]]
+name = "Mother Jones"
+url = "https://www.motherjones.com/feed/"
+interval_secs = 180
+role = "world_wire"
+owner_group = "mother_jones"
+country = "US"
+
+# --- Europe, Canada, Middle East, Africa & Asia ---
+
+[[feeds]]
+name = "Politico Europe"
+url = "https://www.politico.eu/feed/"
+interval_secs = 90
+role = "world_wire"
+owner_group = "axel_springer"
+country = "EU"
+
+[[feeds]]
+name = "Deutsche Welle World"
+url = "https://rss.dw.com/rdf/rss-en-world"
+interval_secs = 90
+role = "world_wire"
+owner_group = "dw_public"
+country = "DE"
+
+[[feeds]]
+name = "France 24"
+url = "https://www.france24.com/en/rss"
+interval_secs = 90
+role = "world_wire"
+owner_group = "france_medias_monde"
+country = "FR"
+
+[[feeds]]
+name = "Le Monde English"
+url = "https://www.lemonde.fr/en/rss/une.xml"
+interval_secs = 120
+role = "world_wire"
+owner_group = "groupe_le_monde"
+country = "FR"
+
+[[feeds]]
+name = "Euronews"
+url = "https://www.euronews.com/rss"
+interval_secs = 90
+role = "world_wire"
+owner_group = "euronews"
+country = "EU"
+
+[[feeds]]
+name = "CBC Top Stories"
+url = "https://www.cbc.ca/webfeed/rss/rss-topstories"
+interval_secs = 90
+role = "world_wire"
+owner_group = "cbc_public"
+country = "CA"
+
+[[feeds]]
+name = "Global News Canada"
+url = "https://globalnews.ca/feed/"
+interval_secs = 90
+role = "world_wire"
+owner_group = "corus_entertainment"
+country = "CA"
+
+[[feeds]]
 name = "Al Jazeera"
 url = "https://www.aljazeera.com/xml/rss/all.xml"
 interval_secs = 60
@@ -82,12 +513,134 @@ owner_group = "qatar_state_media"
 country = "QA"
 
 [[feeds]]
-name = "ABC News Top Stories"
-url = "https://www.abc.net.au/news/feed/2942460/rss.xml"
-interval_secs = 60
+name = "South China Morning Post Asia"
+url = "https://www.scmp.com/rss/4/feed"
+interval_secs = 120
 role = "world_wire"
-owner_group = "abc_public"
-country = "AU"
+owner_group = "alibaba_scmp"
+country = "HK"
+
+[[feeds]]
+name = "Channel NewsAsia"
+url = "https://www.channelnewsasia.com/api/v1/rss-outbound-feed?_format=xml"
+interval_secs = 90
+role = "world_wire"
+owner_group = "mediacorp_sg"
+country = "SG"
+
+[[feeds]]
+name = "The Straits Times"
+url = "https://www.straitstimes.com/news/singapore/rss.xml"
+interval_secs = 120
+role = "world_wire"
+owner_group = "sph_media"
+country = "SG"
+
+[[feeds]]
+name = "NHK World English"
+url = "https://www3.nhk.or.jp/rj/podcast/rss/english.xml"
+interval_secs = 180
+role = "world_wire"
+owner_group = "nhk_public"
+country = "JP"
+
+[[feeds]]
+name = "Swissinfo"
+url = "https://cdn.prod.swi-services.ch/rss/eng/rssxml/latest-news/rss"
+interval_secs = 120
+role = "world_wire"
+owner_group = "srg_ssr_public"
+country = "CH"
+
+[[feeds]]
+name = "The Times of Israel"
+url = "https://www.timesofisrael.com/feed/"
+interval_secs = 90
+role = "world_wire"
+owner_group = "times_of_israel"
+country = "IL"
+
+[[feeds]]
+name = "Arab News"
+url = "https://www.arabnews.com/rss.xml"
+interval_secs = 120
+role = "world_wire"
+owner_group = "srpc_arabnews"
+country = "SA"
+
+[[feeds]]
+name = "The Kyiv Independent"
+url = "https://kyivindependent.com/news-archive/rss/"
+interval_secs = 120
+role = "world_wire"
+owner_group = "kyiv_independent"
+country = "UA"
+
+[[feeds]]
+name = "The Moscow Times"
+url = "https://www.themoscowtimes.com/rss/news"
+interval_secs = 120
+role = "world_wire"
+owner_group = "moscow_times"
+country = "NL"
+
+[[feeds]]
+name = "Africanews"
+url = "https://www.africanews.com/feed/rss"
+interval_secs = 120
+role = "world_wire"
+owner_group = "africanews"
+country = "CG"
+
+[[feeds]]
+name = "The Hindu"
+url = "https://www.thehindu.com/feeder/default.rss"
+interval_secs = 120
+role = "world_wire"
+owner_group = "the_hindu_group"
+country = "IN"
+
+[[feeds]]
+name = "Times of India"
+url = "https://toievents.indiatimes.com/rss/topstories"
+interval_secs = 120
+role = "world_wire"
+owner_group = "bennett_coleman"
+country = "IN"
+
+# --- Tech & Security ---
+
+[[feeds]]
+name = "Ars Technica"
+url = "https://feeds.arstechnica.com/arstechnica/index"
+interval_secs = 120
+role = "interest"
+owner_group = "conde_nast"
+country = "US"
+
+[[feeds]]
+name = "BleepingComputer"
+url = "https://www.bleepingcomputer.com/feed/"
+interval_secs = 120
+role = "interest"
+owner_group = "bleepingcomputer"
+country = "US"
+
+[[feeds]]
+name = "The Hacker News"
+url = "https://feeds.feedburner.com/TheHackersNews"
+interval_secs = 120
+role = "interest"
+owner_group = "thehackernews"
+country = "US"
+
+[[feeds]]
+name = "Hacker News"
+url = "https://news.ycombinator.com/rss"
+interval_secs = 120
+role = "interest"
+owner_group = "ycombinator"
+country = "US"
 
 [[topics]]
 id = "rust-security"
