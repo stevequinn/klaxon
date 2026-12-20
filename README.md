@@ -20,6 +20,95 @@ A lightweight, self-hosted Rust daemon for real-time event monitoring, world-new
   * Local timezone quiet hours, dual-bucket rate limiter, and dead-man's-switch watchdog
   * Built-in HTTP server: `/healthz`, `/metrics`, and `/events` (live SSE)
 
+## How Alert Decisions Work
+
+Every incoming item passes through a bounded, four-stage pipeline before a push notification is ever sent:
+
+```mermaid
+flowchart TD
+    subgraph Ingest["1. Ingestion (Zero-Cost Public Streams)"]
+        RSS["RSS / Atom Feeds\n(ETag / 304 conditional)"]
+        BSKY["Bluesky Jetstream v2\n(Curated DIDs or keyword filter)"]
+        USGS["USGS Earthquakes\n(M6.5+ / sig 600+ / regional)"]
+        WIKI["Wikimedia SSE\n(Human main-article edits only)"]
+    end
+
+    subgraph Stage1["2. Stage 1 - Normalization & Deduplication"]
+        NORM["Canonicalize URL & strip tracking params\nStrip HTML, extract entities"]
+        EXACT{"Already seen in\nSQLite seen_events?"}
+        DROP_EXACT["Drop exact duplicate"]
+        NEAR{"Near-duplicate headline\nin last 24h?\n(SimHash <= 4 / Jaccard >= 0.72)"}
+    end
+
+    subgraph Stage2["3. Stage 2 - Detection Branches"]
+        HARD{"Hard Event?\n(e.g. USGS quake)"}
+        TOPIC["Branch A: Personal Topics\n(Skipped for near-duplicates)\nAho-Corasick any/must/exclude\n+ per-topic cooldown\n+ coalesce multi-topic matches"]
+        WORLD["Branch B1: World-Event Corroboration\n(world_wire feeds)\n>= 3 distinct domains on same entity\nwithin window + cluster cooldown"]
+        SYNC["Branch B2: Narrative Synchronization\nFresh publish window + 3/4-gram framing\n>= 3 distinct owner groups + story coherence\nClassify: Embargo / Framing / Network / Wire"]
+        SEISMO["Branch B3: Wikipedia Seismograph\n>= 6 unique editors + recent wire match -> Urgent\n>= 14 unique editors standalone -> High"]
+    end
+
+    subgraph Stage3["4. Stage 3 - Optional LLM Gate (Fail-Open)"]
+        LLM_ON{"LLM enabled?"}
+        LLM_CALL["Call OpenAI-compatible API\n(Ollama / Groq / OpenRouter)\nStrict timeout"]
+        LLM_OK{"Valid JSON &\nrelevant &\nseverity >= threshold?"}
+        LLM_DROP["Suppress low-signal alert"]
+        LLM_FALLBACK["Timeout / Error ->\nKeep deterministic Stage 2 brief"]
+    end
+
+    subgraph Dispatch["5. Dispatch & Safety Guardrails"]
+        QUIET["Quiet Hours Policy\nDowngrade Normal -> Low\n(Urgent / bypass_quiet_hours fire immediately)"]
+        RATE{"Within dual-bucket\nrate limit?\n(10 normal / 5 urgent per 10m)"}
+        DROP_RATE["Suppress (circuit breaker)"]
+        SEND["Deliver via ntfy / Telegram / stdout\nSave audit row to SQLite alerts_sent\nBroadcast to /events SSE"]
+    end
+
+    RSS --> NORM
+    BSKY --> NORM
+    USGS --> NORM
+    WIKI --> SEISMO
+
+    NORM --> EXACT
+    EXACT -- Yes --> DROP_EXACT
+    EXACT -- No --> NEAR
+
+    NEAR -- Unique --> HARD
+    NEAR -- Near-dup --> WORLD
+    NEAR -- Near-dup --> SYNC
+
+    HARD -- Yes --> LLM_ON
+    HARD -- No --> TOPIC
+    HARD -- No --> WORLD
+    HARD -- No --> SYNC
+
+    TOPIC -- Match --> LLM_ON
+    WORLD -- Corroborated --> LLM_ON
+    SYNC -- "Matched (wire & single-owner suppressed by default)" --> LLM_ON
+    SEISMO -- Burst --> LLM_ON
+
+    LLM_ON -- No --> QUIET
+    LLM_ON -- Yes --> LLM_CALL
+    LLM_CALL -- Error / Timeout --> LLM_FALLBACK --> QUIET
+    LLM_CALL -- Response --> LLM_OK
+    LLM_OK -- No --> LLM_DROP
+    LLM_OK -- Yes --> QUIET
+
+    QUIET --> RATE
+    RATE -- No --> DROP_RATE
+    RATE -- Yes --> SEND
+```
+
+### Decision Summary
+
+1. **Exact & Near Deduplication:** Tracking parameters (`utm_*`, `fbclid`, `traffic_source`, `ns_*`, etc.) are stripped before SHA-256 hashing. Exact URL duplicates are dropped immediately. Near-duplicate headlines (via 64-bit SimHash / token Jaccard over a 24-hour rolling cache) skip personal topic alerts so syndicated copies never double-ping you, while still feeding cross-source corroboration and narrative-sync detection.
+2. **Independent Detection Rules:** Any enabled branch can produce a candidate alert:
+   * **Personal Topics:** Matches your `[[topics]]` keyword rules with per-topic cooldowns, coalescing an article that hits multiple topics into a single alert.
+   * **World-Event Corroboration:** Fires an `Urgent` alert when ≥3 distinct wire domains report on the same entity within the corroboration window.
+   * **Narrative Synchronization:** Watches fresh articles (rejecting stale RSS backfill) for shared non-boilerplate 3–4 word framing phrases across **≥3 distinct `owner_group`s** with minimum story coherence — filtering out routine wire syndication and single-owner CMS cross-posting by default.
+   * **Wikipedia Seismograph & USGS:** Fires on human Wikipedia edit surges or major earthquakes.
+3. **Optional LLM Triage (Fail-Open):** If `[llm] enabled = true`, Stage 2 survivors are scored for relevance/severity and synthesized into a compact mobile brief. If the LLM times out, is rate-limited, or errors, Klaxon automatically falls back to the deterministic Stage 2 summary.
+4. **Quiet Hours & Rate Limiting:** During local quiet hours, `Normal` alerts downgrade to silent `Low` while `Urgent` (or `bypass_quiet_hours = true`) alerts pass through. A dual-bucket circuit breaker caps outbound bursts before delivery to `ntfy`, `Telegram`, `stdout`, SQLite `alerts_sent`, and `/events` SSE.
+
 ## Quick Start
 
 Requires Rust **1.85+** (Edition 2024).
