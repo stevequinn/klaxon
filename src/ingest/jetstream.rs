@@ -7,7 +7,7 @@ use crate::pipeline::topics::StreamKeywordFilter;
 use crate::store::Store;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use rand::Rng;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -25,15 +25,21 @@ const JETSTREAM_CURSOR_KEY: &str = "jetstream";
 const JETSTREAM_SUBPROTOCOL: &str = "xrpc.v1.json";
 const CURSOR_FLUSH_EVENTS: usize = 500;
 const CURSOR_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
+const WS_PING_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_RECONNECT_BACKOFF_SECS: u64 = 60;
 
 #[derive(Debug, Deserialize)]
-struct JetstreamEnvelope {
+struct JetstreamFrame {
+    #[serde(rename = "$type")]
+    frame_type: Option<String>,
     seq: Option<i64>,
     did: Option<String>,
     time_us: Option<i64>,
+    time: Option<String>,
     kind: Option<String>,
     commit: Option<JetstreamCommit>,
+    /// `xrpc.v1.json` wraps event bodies inside a `payload` object.
+    payload: Option<Box<JetstreamFrame>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -89,17 +95,32 @@ pub struct ParsedJetstreamFrame {
     pub event: Option<RawEvent>,
 }
 
-/// Parses a single Jetstream v2 JSON text frame.
+/// Parses a single Jetstream v2 JSON frame (supports both `xrpc.v1.json` `{ "$type": "message", "payload": ... }`
+/// envelopes and flat `{ "seq": ..., "kind": "commit", ... }` payloads).
 /// Only emits a `RawEvent` for `create` operations on `app.bsky.feed.post` with non-empty text.
 pub fn parse_jetstream_message(
     payload: &str,
     mode: JetstreamMode,
     keyword_filter: Option<&StreamKeywordFilter>,
 ) -> Option<ParsedJetstreamFrame> {
-    let env: JetstreamEnvelope = serde_json::from_str(payload).ok()?;
-    let cursor_seq = env.seq.or(env.time_us);
+    let outer: JetstreamFrame = serde_json::from_str(payload).ok()?;
+    let outer_seq = outer.seq;
+    let outer_time_us = outer.time_us;
+    let env = match outer.payload {
+        Some(inner) => *inner,
+        None => outer,
+    };
 
-    if env.kind.as_deref() != Some("commit") {
+    let cursor_seq = env.seq.or(outer_seq).or(env.time_us).or(outer_time_us);
+
+    let is_commit = env.kind.as_deref() == Some("commit")
+        || env
+            .frame_type
+            .as_deref()
+            .is_some_and(|t| t.ends_with("#commit"))
+        || env.commit.is_some();
+
+    if !is_commit {
         return Some(ParsedJetstreamFrame {
             cursor_seq,
             event: None,
@@ -156,6 +177,12 @@ pub fn parse_jetstream_message(
         .as_deref()
         .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
         .map(|dt| dt.with_timezone(&Utc))
+        .or_else(|| {
+            env.time
+                .as_deref()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.with_timezone(&Utc))
+        })
         .or_else(|| env.time_us.and_then(DateTime::<Utc>::from_timestamp_micros))
         .unwrap_or(ingested_at);
 
@@ -316,6 +343,8 @@ pub async fn run_jetstream_ingester(
         let mut last_flush_at = Instant::now();
         let mut flush_tick = tokio::time::interval(CURSOR_FLUSH_INTERVAL);
         flush_tick.tick().await;
+        let mut ping_tick = tokio::time::interval(WS_PING_INTERVAL);
+        ping_tick.tick().await;
 
         let mut stream_had_events = false;
 
@@ -332,6 +361,13 @@ pub async fn run_jetstream_ingester(
                         flush_cursor(&store, latest_seq, &mut last_flushed_seq).await;
                         events_since_flush = 0;
                         last_flush_at = Instant::now();
+                    }
+                }
+                _ = ping_tick.tick() => {
+                    if let Err(err) = ws_stream.send(Message::Ping(Vec::new().into())).await {
+                        health.record_error("jetstream", err.to_string()).await;
+                        warn!(error = %err, "Jetstream keepalive ping failed; reconnecting");
+                        break;
                     }
                 }
                 maybe_msg = ws_stream.next() => {
@@ -373,9 +409,47 @@ pub async fn run_jetstream_ingester(
                                     events_since_flush = 0;
                                     last_flush_at = Instant::now();
                                 }
+                            } else {
+                                debug!(sample = %text.as_str().chars().take(180).collect::<String>(), "unrecognized Jetstream text frame");
                             }
                         }
-                        Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) | Some(Ok(Message::Binary(_))) | Some(Ok(Message::Frame(_))) => {}
+                        Some(Ok(Message::Binary(bytes))) => {
+                            if let Ok(text) = std::str::from_utf8(bytes.as_ref()) {
+                                stream_had_events = true;
+                                health.record_seen("jetstream").await;
+                                if let Some(parsed) = parse_jetstream_message(
+                                    text,
+                                    cfg.mode,
+                                    keyword_filter.as_ref(),
+                                ) {
+                                    if let Some(seq) = parsed.cursor_seq {
+                                        latest_seq = Some(seq);
+                                        events_since_flush += 1;
+                                    }
+                                    if let Some(raw_event) = parsed.event {
+                                        tokio::select! {
+                                            _ = cancel.cancelled() => {
+                                                flush_cursor(&store, latest_seq, &mut last_flushed_seq).await;
+                                                let _ = ws_stream.close(None).await;
+                                                return;
+                                            }
+                                            res = tx.send(raw_event) => {
+                                                if res.is_err() {
+                                                    flush_cursor(&store, latest_seq, &mut last_flushed_seq).await;
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {
+                            // Live WebSocket keepalive proves the connection is healthy even when
+                            // curated DIDs are quiet during off-peak hours.
+                            health.record_seen("jetstream").await;
+                        }
+                        Some(Ok(Message::Frame(_))) => {}
                         Some(Ok(Message::Close(_))) => {
                             warn!("Jetstream WebSocket closed by server; reconnecting");
                             break;
@@ -442,11 +516,44 @@ async fn sleep_backoff(failures: u32, cancel: &CancellationToken) {
 mod tests {
     use super::*;
     use crate::pipeline::dedup::DedupStage;
-    use futures_util::SinkExt;
     use std::sync::Mutex;
     use tokio::net::TcpListener;
     use tokio_tungstenite::accept_hdr_async;
     use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+    #[test]
+    fn jetstream_parses_xrpc_v1_json_wrapped_payload_envelope() {
+        let wrapped = r#"{
+          "$type": "message",
+          "payload": {
+            "$type": "network.bsky.jetstream.subscribeEvents#commit",
+            "seq": 987654321,
+            "did": "did:plc:a67zdrt4nl2tv2qojpngogbq",
+            "time": "2026-12-21T01:00:00Z",
+            "commit": {
+              "rev": "3lxi2example",
+              "operation": "create",
+              "collection": "app.bsky.feed.post",
+              "rkey": "3abc123xyz",
+              "record": {
+                "$type": "app.bsky.feed.post",
+                "text": "Breaking update from AP News",
+                "createdAt": "2026-12-21T01:00:00Z"
+              }
+            }
+          }
+        }"#;
+
+        let parsed =
+            parse_jetstream_message(wrapped, JetstreamMode::CuratedDids, None).expect("parsed");
+        assert_eq!(parsed.cursor_seq, Some(987654321));
+        let ev = parsed.event.expect("should emit RawEvent");
+        assert_eq!(ev.title, "Breaking update from AP News");
+        assert_eq!(
+            ev.canonical_id.as_deref(),
+            Some("at://did:plc:a67zdrt4nl2tv2qojpngogbq/app.bsky.feed.post/3abc123xyz")
+        );
+    }
 
     #[tokio::test]
     async fn jetstream_parses_v2_commits_persists_cursor_reconnects_and_dedups() {
