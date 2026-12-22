@@ -1,5 +1,6 @@
 use crate::config::LlmConfig;
 use crate::health::HealthRegistry;
+use crate::market::format_market_line;
 use crate::models::{AlertMessage, SyncClusterContext};
 use anyhow::{Context, Result};
 use reqwest::Client;
@@ -28,6 +29,8 @@ STRICT SCORING RULES (filter out noise ruthlessly):
 - Set relevant=false and severity 1-4 for: routine crime, sports, celebrity, lifestyle, weather, human-interest stories, single-owner CMS syndication, or coincidental overlap on generic phrases.
 - Set severity 5-6 for: routine factual breaking news or ordinary political/court coverage with no notable framing convergence.
 - Set relevant=true and severity 7-10 ONLY when >=3 independent ownership groups show notable synchronized framing, repeated talking points, an embargoed/coordinated briefing drop, or strategic narrative alignment on a consequential policy, economic, geopolitical, regulatory, security, or major corporate event.
+
+If related prediction-market odds are provided, treat them as independent evidence of expected impact: note briefly whether they confirm or contradict the framing, and never invent prices or treat thin markets as definitive.
 
 IMPORTANT: Output is displayed inside a compact mobile push notification. Keep EVERY text field ultra-concise (1 short sentence, no filler):
 - shared_framing: <= 15 words
@@ -253,6 +256,9 @@ impl LlmTriageGate {
             "**Impact:** {}",
             compact_field(&verdict.potential_repercussions, 140)
         ));
+        for market in ctx.markets.iter().take(2) {
+            lines.push(format_market_line(market));
+        }
 
         if !ctx.items.is_empty() {
             let names: Vec<&str> = ctx
@@ -394,6 +400,21 @@ impl LlmTriageGate {
                 item.title,
                 item.excerpt
             ));
+        }
+        if !ctx.markets.is_empty() {
+            user_content.push_str("\nRelated Prediction Markets (Polymarket):\n");
+            for market in &ctx.markets {
+                user_content.push_str(&format!(
+                    "- \"{}\" ({}): probability={:.1}%, 1h_change={:?}, 1d_change={:?}, 24h_volume=${:.0}, liquidity=${:.0}\n",
+                    market.question,
+                    market.outcome,
+                    market.probability * 100.0,
+                    market.one_hour_change,
+                    market.one_day_change,
+                    market.volume_24h_usd,
+                    market.liquidity_usd
+                ));
+            }
         }
 
         let content = self.send_chat(SYNC_SYSTEM_PROMPT, user_content).await?;
@@ -539,6 +560,24 @@ mod tests {
             }],
             covered_domains: vec!["abc.net.au".into(), "bbc.co.uk".into()],
             silent_wire_domains: vec!["aljazeera.com".into()],
+            markets: vec![crate::models::MarketQuote {
+                market_id: "42".into(),
+                question: "Will the US pass stablecoin rules by June?".into(),
+                slug: "will-the-us-pass-stablecoin-rules-by-june".into(),
+                event_slug: Some("us-stablecoin-rules-by-june".into()),
+                url: "https://polymarket.com/event/us-stablecoin-rules-by-june".into(),
+                outcome: "Yes".into(),
+                probability: 0.41,
+                one_hour_change: Some(0.17),
+                one_day_change: None,
+                one_week_change: None,
+                volume_24h_usd: 380_000.0,
+                liquidity_usd: 50_000.0,
+                spread: Some(0.02),
+                end_date: None,
+                updated_at: None,
+                match_text: String::new(),
+            }],
         });
         alert
     }
@@ -635,7 +674,8 @@ mod tests {
                 .summary
                 .contains("**Impact:** Tighter stablecoin compliance rules ahead")
         );
-        assert!(enriched.summary.len() < 650);
+        assert!(enriched.summary.contains("**Market:**"));
+        assert!(enriched.summary.len() < 750);
 
         server.abort();
     }

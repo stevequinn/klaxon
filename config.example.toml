@@ -58,6 +58,22 @@ interval_secs = 60
 min_magnitude = 6.5
 min_significance = 600
 
+# Read-only Polymarket prediction-market context (public Gamma API, no key/cost).
+# Matched markets are attached to narrative-sync alerts and LLM synthesis.
+[ingesters.polymarket]
+enabled = true
+gamma_base_url = "https://gamma-api.polymarket.com"
+interval_secs = 300
+max_markets = 300
+min_volume_24h_usd = 10000
+min_liquidity_usd = 5000
+max_spread = 0.10
+tag_ids = [2, 100265, 100328, 21, 1401, 107, 101970, 144, 159]
+exclude_slug_prefixes = ["nba-", "nfl-", "nhl-", "mlb-", "wnba-", "ufc-", "boxing-", "soccer-", "f1-", "tennis-", "golf-", "cfb-", "cbb-", "cs2-"]
+watch_slugs = []
+max_markets_per_alert = 1
+min_match_tokens = 2
+
 [world_events]
 enabled = true
 corroboration_window_secs = 900

@@ -161,6 +161,7 @@ mod tests {
         priority: Option<String>,
         tags: Option<String>,
         click: Option<String>,
+        actions: Option<String>,
         auth: Option<String>,
         body: String,
     }
@@ -190,6 +191,10 @@ mod tests {
                         .map(String::from);
                     guard.click = headers
                         .get("x-click")
+                        .and_then(|v| v.to_str().ok())
+                        .map(String::from);
+                    guard.actions = headers
+                        .get("x-actions")
                         .and_then(|v| v.to_str().ok())
                         .map(String::from);
                     guard.auth = headers
@@ -241,9 +246,119 @@ mod tests {
         assert_eq!(req.priority.as_deref(), Some("5"));
         assert_eq!(req.tags.as_deref(), Some("rotating_light,earth_americas"));
         assert_eq!(req.click.as_deref(), Some("https://example.com/story"));
+        assert_eq!(req.actions, None);
         assert_eq!(req.auth.as_deref(), Some("Bearer tk_test123"));
         assert!(req.body.contains("Three independent sources corroborated."));
         assert!(req.body.contains("https://bbc.co.uk/1"));
+    }
+
+    #[tokio::test]
+    async fn ntfy_notifier_prioritizes_polymarket_action_button() {
+        let captured = Arc::new(Mutex::new(CapturedRequest::default()));
+        let state = captured.clone();
+        let app = Router::new().route(
+            "/secret-topic",
+            post(move |headers: HeaderMap, body: Bytes| {
+                let state = state.clone();
+                async move {
+                    let mut guard = state.lock().unwrap();
+                    guard.actions = headers
+                        .get("x-actions")
+                        .and_then(|v| v.to_str().ok())
+                        .map(String::from);
+                    guard.body = String::from_utf8_lossy(&body).to_string();
+                    "ok"
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cfg = NtfyConfig {
+            enabled: true,
+            base_url: format!("http://{addr}"),
+            topic: "secret-topic".into(),
+            token: None,
+            token_env: None,
+        };
+        let notifier = ntfy::NtfyNotifier::new(&cfg, "KlaxonTest/0.1").unwrap();
+
+        let item = |name: &str, url: &str| crate::models::SyncClusterItem {
+            source_name: name.into(),
+            domain: "example.com".into(),
+            owner_group: "owner".into(),
+            country: None,
+            title: "Title".into(),
+            excerpt: String::new(),
+            url: url.into(),
+            published_at: Utc::now(),
+        };
+        let ctx = crate::models::SyncClusterContext {
+            trigger_phrase: "fed cuts rates".into(),
+            classification: crate::models::SyncClassification::CoordinatedFraming,
+            spread_secs: 60,
+            boundary_aligned: false,
+            has_wire_attribution: false,
+            has_organic_trigger: false,
+            owner_groups: vec!["owner".into()],
+            countries: vec![],
+            items: vec![
+                item("Outlet 1", "https://example.com/1"),
+                item("Outlet 2", "https://example.com/2"),
+                item("Outlet 3", "https://example.com/3"),
+            ],
+            covered_domains: vec![],
+            silent_wire_domains: vec![],
+            markets: vec![crate::models::MarketQuote {
+                market_id: "1".into(),
+                question: "Will the Fed cut rates?".into(),
+                slug: "will-the-fed-cut-rates".into(),
+                event_slug: None,
+                url: "https://polymarket.com/event/fed-cut".into(),
+                outcome: "Yes".into(),
+                probability: 0.7,
+                one_hour_change: None,
+                one_day_change: None,
+                one_week_change: None,
+                volume_24h_usd: 100_000.0,
+                liquidity_usd: 10_000.0,
+                spread: None,
+                end_date: None,
+                updated_at: None,
+                match_text: String::new(),
+            }],
+        };
+        let alert = AlertMessage {
+            dedup_key: "abc".into(),
+            rule_id: "sync".into(),
+            tier: AlertTier::Normal,
+            title: "Sync alert".into(),
+            summary: "**Market:** line".into(),
+            url: String::new(),
+            source_name: "World Engine".into(),
+            source_kind: SourceKind::Rss,
+            created_at: Utc::now(),
+            bypass_quiet_hours: true,
+            related_urls: vec![],
+            is_health_alert: false,
+            sync_context: Some(ctx),
+        };
+
+        notifier.send(&alert).await.unwrap();
+        server.abort();
+
+        let actions = captured.lock().unwrap().actions.clone().unwrap();
+        let parts: Vec<&str> = actions.split("; ").collect();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(
+            parts[0],
+            "view, Polymarket, https://polymarket.com/event/fed-cut"
+        );
+        assert!(parts[1].contains("Outlet 1"));
+        assert!(parts[2].contains("Outlet 2"));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 pub mod config;
 pub mod health;
 pub mod ingest;
+pub mod market;
 pub mod models;
 pub mod notify;
 pub mod pipeline;

@@ -1,5 +1,6 @@
 use crate::config::{NarrativeSyncConfig, WikimediaConfig, WorldEventsConfig};
 use crate::ingest::wikimedia::wikipedia_article_url;
+use crate::market::{MarketIndex, format_market_line};
 use crate::models::{
     AlertMessage, AlertTier, NormalizedEvent, SourceKind, SyncClassification, SyncClusterContext,
     SyncClusterItem, WikiEditEvent,
@@ -9,6 +10,7 @@ use crate::pipeline::dedup::{
 };
 use chrono::{DateTime, Timelike, Utc};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 const WIRE_WIKI_CORROBORATION_WINDOW_SECS: i64 = 30 * 60;
 const ORGANIC_TRIGGER_WINDOW_SECS: i64 = 30 * 60;
@@ -89,6 +91,9 @@ pub struct WorldEventEngine {
 
     /// content token -> last epoch seen in an organic breaking trigger (USGS quake or Wikipedia edit activity)
     organic_trigger_tokens: HashMap<String, i64>,
+
+    /// Optional read-only Polymarket quote index for enriching narrative-sync alerts.
+    market_index: Option<Arc<MarketIndex>>,
 }
 
 impl WorldEventEngine {
@@ -133,7 +138,15 @@ impl WorldEventEngine {
             phrase_mentions: HashMap::new(),
             phrase_cooldowns: HashMap::new(),
             organic_trigger_tokens: HashMap::new(),
+            market_index: None,
         }
+    }
+
+    /// Attaches a shared Polymarket quote index used to add related market odds,
+    /// recent repricing, and volume to narrative-sync alerts.
+    pub fn with_market_index(mut self, market_index: Arc<MarketIndex>) -> Self {
+        self.market_index = Some(market_index);
+        self
     }
 
     /// Records organic physical-event triggers (e.g. USGS earthquakes) so narrative-sync
@@ -563,7 +576,7 @@ impl WorldEventEngine {
             .collect();
         silent_wire_domains.sort();
 
-        SyncClusterContext {
+        let mut ctx = SyncClusterContext {
             trigger_phrase,
             classification,
             spread_secs,
@@ -575,7 +588,12 @@ impl WorldEventEngine {
             items,
             covered_domains,
             silent_wire_domains,
+            markets: Vec::new(),
+        };
+        if let Some(index) = &self.market_index {
+            index.enrich_sync_context(&mut ctx);
         }
+        ctx
     }
 
     /// Processes a human Wikipedia main-namespace edit event and detects unique-editor bursts.
@@ -820,8 +838,13 @@ pub fn format_deterministic_sync_summary(ctx: &SyncClusterContext) -> String {
     let mut sections = vec![
         format!("**{}** · {}", ctx.classification, timing_note),
         blocs_line,
-        format!("\n**What it may mean:**\n{implication}"),
     ];
+    if !ctx.markets.is_empty() {
+        let market_lines: Vec<String> =
+            ctx.markets.iter().take(2).map(format_market_line).collect();
+        sections.push(market_lines.join("\n"));
+    }
+    sections.push(format!("\n**What it may mean:**\n{implication}"));
 
     let outlet_lines: Vec<String> = ctx
         .items
@@ -1762,6 +1785,90 @@ mod tests {
             engine
                 .process_narrative_sync(&fresh2, now.timestamp())
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn narrative_sync_attaches_matched_polymarket_quote_to_alert() {
+        let market_cfg = crate::config::PolymarketConfig {
+            max_markets_per_alert: 1,
+            min_match_tokens: 2,
+            ..crate::config::PolymarketConfig::default()
+        };
+        let index = Arc::new(MarketIndex::new(&market_cfg));
+        index.replace(vec![crate::models::MarketQuote {
+            market_id: "m1".into(),
+            question: "Will central banks launch a digital currency framework by 2027?".into(),
+            slug: "will-central-banks-launch-a-digital-currency-framework".into(),
+            event_slug: Some("digital-currency-framework".into()),
+            url: "https://polymarket.com/event/digital-currency-framework".into(),
+            outcome: "Yes".into(),
+            probability: 0.42,
+            one_hour_change: Some(0.08),
+            one_day_change: None,
+            one_week_change: None,
+            volume_24h_usd: 750_000.0,
+            liquidity_usd: 100_000.0,
+            spread: Some(0.01),
+            end_date: None,
+            updated_at: None,
+            match_text: String::new(),
+        }]);
+        let mut engine = WorldEventEngine::new(
+            &WorldEventsConfig::default(),
+            &WikimediaConfig::default(),
+            &NarrativeSyncConfig::default(),
+            vec![],
+        )
+        .with_market_index(index);
+
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 18, 9, 0, 5).unwrap();
+        let e1 = make_sync_event(
+            "bbc.co.uk",
+            "BBC",
+            "bbc_public",
+            "UK",
+            "Central bank unveils sweeping digital currency framework",
+            "Officials outline strict liquidity safeguards.",
+            t0,
+        );
+        let e2 = make_sync_event(
+            "theguardian.com",
+            "Guardian",
+            "scott_trust",
+            "UK",
+            "Regulators publish sweeping digital currency framework",
+            "New rules target stablecoin issuers.",
+            t0 + chrono::Duration::seconds(25),
+        );
+        let e3 = make_sync_event(
+            "abc.net.au",
+            "ABC",
+            "abc_public",
+            "AU",
+            "Treasury backs sweeping digital currency framework for banks",
+            "Consultation opens for six weeks.",
+            t0 + chrono::Duration::seconds(55),
+        );
+
+        assert!(engine.process_narrative_sync(&e1, t0.timestamp()).is_none());
+        assert!(
+            engine
+                .process_narrative_sync(&e2, t0.timestamp() + 25)
+                .is_none()
+        );
+        let alert = engine
+            .process_narrative_sync(&e3, t0.timestamp() + 55)
+            .expect("cluster should alert");
+
+        assert!(alert.summary.contains("**Market:**"));
+        assert!(alert.summary.contains("42% (+8 pts/1h)"));
+        assert!(alert.summary.contains("**What it may mean:**"));
+        let ctx = alert.sync_context.expect("sync context present");
+        assert_eq!(ctx.markets.len(), 1);
+        assert_eq!(
+            ctx.markets[0].url,
+            "https://polymarket.com/event/digital-currency-framework"
         );
     }
 }

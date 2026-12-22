@@ -3,7 +3,8 @@ use chrono::Utc;
 use clap::{Parser, Subcommand};
 use klaxon::config::{Config, FeedRole};
 use klaxon::health::{HealthRegistry, run_watchdog_loop};
-use klaxon::ingest::{jetstream, rss, usgs, wikimedia};
+use klaxon::ingest::{jetstream, polymarket, rss, usgs, wikimedia};
+use klaxon::market::MarketIndex;
 use klaxon::models::{
     AlertMessage, AlertTier, NormalizedEvent, RawEvent, SourceKind, SyncClassification,
     SyncClusterContext, SyncClusterItem, WikiEditEvent,
@@ -196,6 +197,7 @@ async fn main() -> Result<()> {
                         "theguardian.com".to_string(),
                     ],
                     silent_wire_domains: vec!["aljazeera.com".to_string(), "npr.org".to_string()],
+                    markets: Vec::new(),
                 }),
             };
 
@@ -232,12 +234,14 @@ async fn run_daemon(config_path: PathBuf, dry_run: bool) -> Result<()> {
         .filter(|f| f.role == FeedRole::WorldWire)
         .map(|f| extract_domain(&f.url))
         .collect();
+    let market_index = std::sync::Arc::new(MarketIndex::new(&cfg.ingesters.polymarket));
     let world_engine = WorldEventEngine::new(
         &cfg.world_events,
         &cfg.ingesters.wikimedia,
         &cfg.narrative_sync,
         configured_wire_domains,
-    );
+    )
+    .with_market_index(market_index.clone());
     let dedup_stage = DedupStage::new(store.clone(), health.clone()).await?;
     let llm_gate = LlmTriageGate::new(cfg.llm.clone(), &cfg.general.user_agent)?;
 
@@ -370,6 +374,17 @@ async fn run_daemon(config_path: PathBuf, dry_run: bool) -> Result<()> {
             store.clone(),
             health.clone(),
             raw_tx.clone(),
+            cancel.clone(),
+        ));
+    }
+
+    // Ingester: Polymarket prediction-market context (Gamma API, read-only, free)
+    if cfg.ingesters.polymarket.enabled {
+        tracker.spawn(polymarket::run_polymarket_poller(
+            cfg.ingesters.polymarket.clone(),
+            cfg.general.user_agent.clone(),
+            health.clone(),
+            market_index.clone(),
             cancel.clone(),
         ));
     }

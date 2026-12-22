@@ -9,11 +9,12 @@ A lightweight, self-hosted Rust daemon for real-time event monitoring, world-new
   * Bluesky Jetstream v2 (`xrpc.v1.json`) with cursor resume (`curated_dids` or `full_stream` modes)
   * Wikimedia EventStreams SSE edit-burst seismograph (human main-namespace edits)
   * USGS Earthquake GeoJSON hard-event feeds (global magnitude/significance + regional radius triggers)
+  * Polymarket Gamma API prediction-market context (liquid non-sports markets, read-only, no API key)
 * **Filtering & Detection:**
   * URL canonicalization, SHA-256 exact dedup (SQLite WAL), and 24-hour SimHash/Jaccard near-dedup
   * Case-insensitive `aho-corasick` personal topic rules (`any`, `must`, `exclude`, `title_only`, per-topic cooldowns, multi-topic coalescing)
   * Cross-source world-event corroboration (≥3 distinct domains within sliding window)
-  * **Narrative Synchronization & Framing Detector** (tracks verbatim framing phrases, publish timing spread, clock-boundary alignment, ownership blocs, and silent wire outlets)
+  * **Narrative Synchronization & Framing Detector** (tracks verbatim framing phrases, publish timing spread, clock-boundary alignment, ownership blocs, and silent wire outlets), enriched with matched Polymarket odds, recent repricing, and 24h volume
   * Optional OpenAI-compatible Stage 3 LLM triage & synthesis (e.g., Ollama, Groq, OpenRouter) with automatic fail-open deterministic fallback
 * **Delivery & Operations:**
   * `ntfy` (Markdown + tappable `X-Actions` links), `Telegram`, and `stdout` (`--dry-run`) notifiers
@@ -31,6 +32,7 @@ flowchart TD
         BSKY["Bluesky Jetstream v2\n(Curated DIDs or keyword filter)"]
         USGS["USGS Earthquakes\n(M6.5+ / sig 600+ / regional)"]
         WIKI["Wikimedia SSE\n(Human main-article edits only)"]
+        PM["Polymarket Gamma API\n(Top liquid non-sports markets)"]
     end
 
     subgraph Stage1["2. Stage 1 - Normalization & Deduplication"]
@@ -44,7 +46,7 @@ flowchart TD
         HARD{"Hard Event?\n(e.g. USGS quake)"}
         TOPIC["Branch A: Personal Topics\n(Skipped for near-duplicates)\nAho-Corasick any/must/exclude\n+ per-topic cooldown\n+ coalesce multi-topic matches"]
         WORLD["Branch B1: World-Event Corroboration\n(world_wire feeds)\n>= 3 distinct domains on same entity\nwithin window + cluster cooldown"]
-        SYNC["Branch B2: Narrative Synchronization\nFresh publish window + 3/4-gram framing\n>= 3 distinct owner groups + story coherence\nClassify: Embargo / Framing / Network / Wire"]
+        SYNC["Branch B2: Narrative Synchronization\nFresh publish window + 3/4-gram framing\n>= 3 distinct owner groups + story coherence\n+ matched Polymarket odds / repricing context\nClassify: Embargo / Framing / Network / Wire"]
         SEISMO["Branch B3: Wikipedia Seismograph\n>= 6 unique editors + recent wire match -> Urgent\n>= 14 unique editors standalone -> High"]
     end
 
@@ -67,6 +69,7 @@ flowchart TD
     BSKY --> NORM
     USGS --> NORM
     WIKI --> SEISMO
+    PM -. "matches related markets\n(odds, 1h/1d change, volume)" .-> SYNC
 
     NORM --> EXACT
     EXACT -- Yes --> DROP_EXACT
@@ -104,7 +107,7 @@ flowchart TD
 2. **Independent Detection Rules:** Any enabled branch can produce a candidate alert:
    * **Personal Topics:** Matches your `[[topics]]` keyword rules with per-topic cooldowns, coalescing an article that hits multiple topics into a single alert.
    * **World-Event Corroboration:** Fires an `Urgent` alert when ≥3 distinct wire domains report on the same entity within the corroboration window.
-   * **Narrative Synchronization:** Watches fresh articles (rejecting stale RSS backfill) for shared non-boilerplate 3–4 word framing phrases across **≥3 distinct `owner_group`s** with minimum story coherence — filtering out routine wire syndication and single-owner CMS cross-posting by default.
+   * **Narrative Synchronization:** Watches fresh articles (rejecting stale RSS backfill) for shared non-boilerplate 3–4 word framing phrases across **≥3 distinct `owner_group`s** with minimum story coherence — filtering out routine wire syndication and single-owner CMS cross-posting by default. When `[ingesters.polymarket] enabled = true`, related liquid prediction markets are matched by token overlap (with direction-conflict rejection) and a compact odds/repricing line is attached to the alert and LLM prompt, plus a tappable Polymarket action button.
    * **Wikipedia Seismograph & USGS:** Fires on human Wikipedia edit surges or major earthquakes.
 3. **Optional LLM Triage (Fail-Open):** If `[llm] enabled = true`, Stage 2 survivors are scored for relevance/severity and synthesized into a compact mobile brief. If the LLM times out, is rate-limited, or errors, Klaxon automatically falls back to the deterministic Stage 2 summary.
 4. **Quiet Hours & Rate Limiting:** During local quiet hours, `Normal` alerts downgrade to silent `Low` while `Urgent` (or `bypass_quiet_hours = true`) alerts pass through. A dual-bucket circuit breaker caps outbound bursts before delivery to `ntfy`, `Telegram`, `stdout`, SQLite `alerts_sent`, and `/events` SSE.

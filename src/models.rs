@@ -216,6 +216,42 @@ pub struct SyncClusterContext {
     pub items: Vec<SyncClusterItem>,
     pub covered_domains: Vec<String>,
     pub silent_wire_domains: Vec<String>,
+    /// Related Polymarket prediction markets matched to this narrative cluster (optional).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markets: Vec<MarketQuote>,
+}
+
+/// A read-only snapshot of a Polymarket prediction market's implied probability and liquidity.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketQuote {
+    pub market_id: String,
+    pub question: String,
+    pub slug: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_slug: Option<String>,
+    pub url: String,
+    /// Primary traded outcome (e.g. "Yes" or a candidate name).
+    #[serde(default)]
+    pub outcome: String,
+    /// Implied probability of `outcome` in the range 0.0..=1.0.
+    pub probability: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub one_hour_change: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub one_day_change: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub one_week_change: Option<f64>,
+    pub volume_24h_usd: f64,
+    pub liquidity_usd: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spread: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_date: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<DateTime<Utc>>,
+    /// Truncated description used only for deterministic local matching.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub match_text: String,
 }
 
 #[derive(Debug, Clone)]

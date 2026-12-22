@@ -190,6 +190,8 @@ pub struct IngestersConfig {
     pub wikimedia: WikimediaConfig,
     #[serde(default)]
     pub usgs: UsgsConfig,
+    #[serde(default)]
+    pub polymarket: PolymarketConfig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -301,6 +303,58 @@ impl Default for UsgsConfig {
             min_significance: default_min_significance(),
             endpoints: default_usgs_endpoints(),
             regions: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolymarketConfig {
+    /// Enables read-only Gamma API discovery to enrich narrative-sync alerts with
+    /// related prediction-market odds and recent repricing.
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_polymarket_gamma_base_url")]
+    pub gamma_base_url: String,
+    #[serde(default = "default_polymarket_interval_secs")]
+    pub interval_secs: u64,
+    #[serde(default = "default_polymarket_max_markets")]
+    pub max_markets: usize,
+    #[serde(default = "default_polymarket_min_volume_24h")]
+    pub min_volume_24h_usd: f64,
+    #[serde(default = "default_polymarket_min_liquidity")]
+    pub min_liquidity_usd: f64,
+    #[serde(default = "default_polymarket_max_spread")]
+    pub max_spread: f64,
+    /// Gamma tag IDs queried for non-sports markets (politics, geopolitics, economy,
+    /// crypto, tech, business, world, elections, Fed). Empty = top markets overall.
+    #[serde(default = "default_polymarket_tag_ids")]
+    pub tag_ids: Vec<u64>,
+    #[serde(default = "default_polymarket_exclude_slug_prefixes")]
+    pub exclude_slug_prefixes: Vec<String>,
+    /// Explicit market slugs always included when available.
+    #[serde(default)]
+    pub watch_slugs: Vec<String>,
+    #[serde(default = "default_polymarket_max_markets_per_alert")]
+    pub max_markets_per_alert: usize,
+    #[serde(default = "default_polymarket_min_match_tokens")]
+    pub min_match_tokens: usize,
+}
+
+impl Default for PolymarketConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            gamma_base_url: default_polymarket_gamma_base_url(),
+            interval_secs: default_polymarket_interval_secs(),
+            max_markets: default_polymarket_max_markets(),
+            min_volume_24h_usd: default_polymarket_min_volume_24h(),
+            min_liquidity_usd: default_polymarket_min_liquidity(),
+            max_spread: default_polymarket_max_spread(),
+            tag_ids: default_polymarket_tag_ids(),
+            exclude_slug_prefixes: default_polymarket_exclude_slug_prefixes(),
+            watch_slugs: Vec::new(),
+            max_markets_per_alert: default_polymarket_max_markets_per_alert(),
+            min_match_tokens: default_polymarket_min_match_tokens(),
         }
     }
 }
@@ -642,6 +696,44 @@ impl Config {
             }
         }
 
+        // Polymarket prediction-market context
+        if self.ingesters.polymarket.enabled {
+            let parsed =
+                Url::parse(&self.ingesters.polymarket.gamma_base_url).with_context(|| {
+                    format!(
+                        "invalid ingesters.polymarket.gamma_base_url '{}'",
+                        self.ingesters.polymarket.gamma_base_url
+                    )
+                })?;
+            if parsed.scheme() != "http" && parsed.scheme() != "https" {
+                bail!("ingesters.polymarket.gamma_base_url must use http or https");
+            }
+            if self.ingesters.polymarket.interval_secs == 0 {
+                bail!("ingesters.polymarket.interval_secs must be > 0");
+            }
+            if self.ingesters.polymarket.max_markets == 0 {
+                bail!("ingesters.polymarket.max_markets must be > 0");
+            }
+            if self.ingesters.polymarket.max_markets_per_alert == 0 {
+                bail!("ingesters.polymarket.max_markets_per_alert must be > 0");
+            }
+            if self.ingesters.polymarket.min_match_tokens == 0 {
+                bail!("ingesters.polymarket.min_match_tokens must be > 0");
+            }
+            if self.ingesters.polymarket.max_spread <= 0.0 {
+                bail!("ingesters.polymarket.max_spread must be > 0");
+            }
+            if self
+                .ingesters
+                .polymarket
+                .watch_slugs
+                .iter()
+                .any(|s| s.trim().is_empty())
+            {
+                bail!("ingesters.polymarket.watch_slugs must not contain empty slugs");
+            }
+        }
+
         // World events
         if self.world_events.corroboration_window_secs == 0 {
             bail!("world_events.corroboration_window_secs must be > 0");
@@ -877,6 +969,61 @@ fn default_usgs_endpoints() -> Vec<String> {
     ]
 }
 
+fn default_polymarket_gamma_base_url() -> String {
+    "https://gamma-api.polymarket.com".to_string()
+}
+
+fn default_polymarket_interval_secs() -> u64 {
+    300
+}
+
+fn default_polymarket_max_markets() -> usize {
+    300
+}
+
+fn default_polymarket_min_volume_24h() -> f64 {
+    10_000.0
+}
+
+fn default_polymarket_min_liquidity() -> f64 {
+    5_000.0
+}
+
+fn default_polymarket_max_spread() -> f64 {
+    0.10
+}
+
+fn default_polymarket_tag_ids() -> Vec<u64> {
+    vec![2, 100265, 100328, 21, 1401, 107, 101970, 144, 159]
+}
+
+fn default_polymarket_exclude_slug_prefixes() -> Vec<String> {
+    vec![
+        "nba-".to_string(),
+        "nfl-".to_string(),
+        "nhl-".to_string(),
+        "mlb-".to_string(),
+        "wnba-".to_string(),
+        "ufc-".to_string(),
+        "boxing-".to_string(),
+        "soccer-".to_string(),
+        "f1-".to_string(),
+        "tennis-".to_string(),
+        "golf-".to_string(),
+        "cfb-".to_string(),
+        "cbb-".to_string(),
+        "cs2-".to_string(),
+    ]
+}
+
+fn default_polymarket_max_markets_per_alert() -> usize {
+    1
+}
+
+fn default_polymarket_min_match_tokens() -> usize {
+    2
+}
+
 fn default_corroboration_window_secs() -> u64 {
     900
 }
@@ -963,6 +1110,33 @@ ignored_title_patterns = ["[unclosed"]
 timezone = "Mars/Olympus_Mons"
 "#;
         assert!(Config::parse_toml(raw).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_polymarket_config() {
+        let raw = r#"
+[ingesters.polymarket]
+enabled = true
+gamma_base_url = "ftp://gamma.example"
+"#;
+        let err = Config::parse_toml(raw).unwrap_err();
+        assert!(err.to_string().contains("gamma_base_url"));
+
+        let raw = r#"
+[ingesters.polymarket]
+enabled = true
+min_match_tokens = 0
+"#;
+        let err = Config::parse_toml(raw).unwrap_err();
+        assert!(err.to_string().contains("min_match_tokens"));
+
+        let raw = r#"
+[ingesters.polymarket]
+enabled = true
+watch_slugs = ["  "]
+"#;
+        let err = Config::parse_toml(raw).unwrap_err();
+        assert!(err.to_string().contains("watch_slugs"));
     }
 
     #[test]

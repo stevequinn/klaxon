@@ -91,26 +91,31 @@ impl Notifier for NtfyNotifier {
                 headers.insert(HeaderName::from_static("x-click"), hv);
             }
         }
-        // Attach up to 3 tappable ntfy view buttons for narrative-sync outlets (keeps body compact)
+        // Attach up to 3 tappable ntfy view buttons for narrative-sync outlets/markets
+        // (keeps body compact). Polymarket gets its own button when matched.
         if let Some(ctx) = &alert.sync_context {
-            let actions: Vec<String> = ctx
+            let mut actions: Vec<String> = Vec::new();
+            if let Some(market) = ctx.markets.first().filter(|m| !m.url.is_empty()) {
+                actions.push(format!("view, Polymarket, {}", market.url));
+            }
+            let outlet_budget = 3_usize.saturating_sub(actions.len());
+            for item in ctx
                 .items
                 .iter()
                 .filter(|i| !i.url.is_empty())
-                .take(3)
-                .map(|i| {
-                    let label: String = i
-                        .source_name
-                        .chars()
-                        .map(|c| match c {
-                            ',' | ';' | '\r' | '\n' => ' ',
-                            other => other,
-                        })
-                        .take(24)
-                        .collect();
-                    format!("view, {}, {}", label.trim(), i.url)
-                })
-                .collect();
+                .take(outlet_budget)
+            {
+                let label: String = item
+                    .source_name
+                    .chars()
+                    .map(|c| match c {
+                        ',' | ';' | '\r' | '\n' => ' ',
+                        other => other,
+                    })
+                    .take(24)
+                    .collect();
+                actions.push(format!("view, {}, {}", label.trim(), item.url));
+            }
             if !actions.is_empty() {
                 let joined = actions.join("; ");
                 if let Ok(hv) = HeaderValue::from_str(&joined) {
